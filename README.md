@@ -1,38 +1,56 @@
-# KeyHelp Kernel Firewall & IPSet Ban (AbuseIPDB & FireHOL)
+# KeyHelp Kernel Firewall & IPSet Ban (AbuseIPDB, FireHOL & Custom Feeds)
 
-Fast kernel-level IP blocking via IPSet for KeyHelp servers, including a live status dashboard widget for blocked IPs, traffic volume, and intercepted packets.
-> [!NOTE]
-> If you do not want the status widget in the KeyHelp dashboard, complete **Step 1** and jump straight to **Step 4 (Fail2Ban & IPSet)**.
+Fast kernel-level IP and CIDR blocking via IPSet for KeyHelp servers, including a live status dashboard widget and a feed management overlay to toggle, add, and trigger blocklists.
 
-<img width="837" height="296" alt="Screenshot 2026-11-21 130655" src="https://github.com/user-attachments/assets/0bdddd5c-09d9-4cad-adbf-ef8d5e3abb2e" />
+<img width="821" height="253" alt="Screenshot 2026-12-01 011529" src="https://github.com/user-attachments/assets/65e34dc3-52d0-4d5d-aac7-3e78b392014f" />
 
 ---
 > [!IMPORTANT]
 > **Important Notes from the Scripts**
 > * **Requirements:**
 >   * **OS & Memory:** Ubuntu or Debian with `systemd` and kernel `ipset` (`hash:net`) support, at least **1 GB RAM** recommended.
->   * **Tools & Access:** Root privileges, outbound internet access, and the `ipset`, `iptables`, and `wget` packages installed.
->   * **KeyHelp:** Optional – only needed for KeyHelp-specific integration and status files (see screenshot above).
-> * **Blocklists & Filtering:** `loadlist.sh` fetches `abuseipdb-s100-3d.ipv4` (borestad) and `firehol_level1.netset` (FireHOL) and filters out loopback (`127.*`) and private (`172.16.0.0/12`) ranges.
-> * **Kernel IPSet & 7-Day Timeout:** `loadlist.sh` creates `f2b-iplistblock` (`hash:net`) with `maxelem 1000000` and `timeout 604800` (7 days) directly in the kernel without needing Fail2Ban. If an `f2b-iplistblock` set without a timeout already exists, run `ipset destroy f2b-iplistblock` once beforehand.
-> * **Firewall & DHCP:** The script automatically adds the `INPUT` `DROP` rule for `f2b-iplistblock` and allows DHCP traffic (UDP `67`/`68`) so lease renewals are not blocked.
-> * **Persistent Stats:** `live_status.sh` stores cumulative and daily counters in `/root/banip/` (`.persistent_total`, `.daily_bytes_start`, `f2b_status.txt`) and copies `f2b_status.txt` to `/home/keyhelp/www/keyhelp/f2b_status.txt` with `chmod 644`.
+>   * **Tools & Access:** Root privileges, outbound internet access, and `ipset`, `iptables`, `python3`, and `wget` installed.
+>   * **KeyHelp:** Optional – only needed for KeyHelp dashboard integration, status files, and feed management.
+> * **Dynamic Blocklists & Deduplication:** `loadlist.sh` reads active feeds from `/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/firewall_feeds.json` (with built-in defaults `abuseipdb-s100-3d.ipv4` and `firehol_level1.netset`), filters out loopback (`127.*`) and private (`172.16.0.0/12`) ranges, removes duplicates across feeds, and writes import statistics to `loadlist_last_run.json`.
+> * **Kernel IPSet & 7-Day Timeout:** `loadlist.sh` creates and updates `f2b-iplistblock` (`hash:net`) with `maxelem 1000000` and `timeout 604800` (7 days) directly in the kernel without requiring Fail2Ban. If an `f2b-iplistblock` set without a timeout already exists, run `ipset destroy f2b-iplistblock` once beforehand.
+> * **Firewall & DHCP:** `loadlist.sh` automatically ensures the `INPUT` `DROP` rule for `f2b-iplistblock` is present and allows DHCP traffic (UDP `67`/`68`) so lease renewals are never blocked.
+> * **Persistent Stats & Ownership:** `live_status.sh` stores cumulative and daily counters in `/root/banip/` and copies `f2b_status.txt` to `/home/keyhelp/www/keyhelp/f2b_status.txt` with `0644` and `keyhelp:keyhelp` ownership. `loadlist.sh` also sets `keyhelp:keyhelp` ownership on `/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds` and its JSON files.
 
-## 1. Create Directory & Download Scripts
+## 1. Create Directories, Download Files & Enable Dashboard Widget
+
+1. Download the backend scripts, feed API (`firewall_feeds.php`), and dashboard widget (`dashboard_abuseip.js`), initialize `.trigger_loadlist`, and set permissions:
 
 ```bash
-mkdir -p /root/banip
-cd /root/banip
+mkdir -p /root/banip /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds
 
-wget -O live_status.sh https://github.com/NicoMSH-plugins/keyhelp-kernel-ipset-firewall/releases/download/1.3.0/live_status.sh
-wget -O loadlist.sh https://github.com/NicoMSH-plugins/keyhelp-kernel-ipset-firewall/releases/download/1.3.0/loadlist.sh
-
+wget -O /root/banip/live_status.sh https://github.com/NicoMSH-plugins/keyhelp-kernel-ipset-firewall/releases/download/1.4.0/live_status.sh
+wget -O /root/banip/loadlist.sh https://github.com/NicoMSH-plugins/keyhelp-kernel-ipset-firewall/releases/download/1.4.0/loadlist.sh
 chmod +x /root/banip/live_status.sh /root/banip/loadlist.sh
+
+wget -O /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/firewall_feeds.php https://github.com/NicoMSH-plugins/keyhelp-kernel-ipset-firewall/releases/download/1.4.0/firewall_feeds.php
+wget -O /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/dashboard_abuseip.js https://github.com/NicoMSH-plugins/keyhelp-kernel-ipset-firewall/releases/download/1.4.0/dashboard_abuseip.js
 ```
+
+2. Log in to KeyHelp as an administrator, navigate to **Configuration → White Label**, click the **pencil icon** next to **All Languages**, and add `dashboard-layout/firewall-feeds/dashboard_abuseip.js` to **Additional JavaScript**:
+
+```javascript
+if ('admin_dashboard' === getUrlQueryParameterValue('page')) {
+    $(function() {
+        const ts = '?_=' + Date.now();
+//      $.getScript('dashboard-layout/dashboard_layout.js' + ts); //load first if installed
+        $.getScript('dashboard-layout/firewall-feeds/dashboard_abuseip.js' + ts);
+    });
+}
+```
+
+The dashboard widget includes a **Manage Lists** button (`Listen verwalten`) that opens a theme-aware overlay (supporting both Light and Dark mode) with:
+* Feed toggles, custom feed URLs, entry counts, and timestamps.
+* A top-right **Last Loadlist Import** summary box showing valid entries, removed duplicates, newly added entries, skipped existing entries, and total kernel entries.
+* **Save** and **Run Loadlist** actions (writing `run` to `.trigger_loadlist` for `f2b-status.service` to pick up on the next timer run).
 
 ---
 
-## 2. Set Up Systemd Service & Timer for Live Status
+## 2. Set Up Systemd Service & Timer for Live Status & Trigger
 
 Create the service file (`/etc/systemd/system/f2b-status.service`):
 
@@ -50,12 +68,13 @@ After=network.target
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/bash /root/banip/live_status.sh
+ExecStartPost=/usr/bin/bash -c 'TF="/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/.trigger_loadlist"; if [ -f "$TF" ] && grep -qx "run" "$TF"; then printf "idle\n" > "$TF" && /root/banip/loadlist.sh && /usr/bin/bash /root/banip/live_status.sh; fi'
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-Create the timer file (`/etc/systemd/system/f2b-status.timer`):
+Create or verify the timer file (`/etc/systemd/system/f2b-status.timer`):
 
 ```bash
 nano /etc/systemd/system/f2b-status.timer
@@ -86,193 +105,7 @@ systemctl start f2b-status.service
 
 ---
 
-## 3. Add Dashboard Widget in KeyHelp
-
-1. Log in to KeyHelp as an administrator.
-2. Navigate to **Configuration → White Label** and click the **pencil icon** next to **All Languages**.
-3. Locate the **Additional JavaScript** field, paste the following code, and save:
-
-<details>
-<summary><b>Show / Expand JavaScript for the Dashboard Box</b></summary>
-
-```javascript
-// ====================================================
-// 🛡️ ABANDONED/LIVE ABUSEIPDB & KERNEL IPSET STATUS BOX
-// ====================================================
-if ('admin_dashboard' === (typeof getUrlQueryParameterValue === 'function' ? getUrlQueryParameterValue('page') : new URLSearchParams(window.location.search).get('page'))) {
-    (function startAbuseBox() {
-        if (!window.jQuery) {
-            setTimeout(startAbuseBox, 50);
-            return;
-        }
-
-        window.jQuery(function($) {
-            if ($('#abuseipdb-status-card').length) return;
-
-            function isLightThemeActive() {
-                const targets = [document.body, document.documentElement];
-                for (const el of targets) {
-                    if (!el) continue;
-                    const bg = window.getComputedStyle(el).backgroundColor;
-                    const match = bg && bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-                    if (match) {
-                        const r = Number(match[1]), g = Number(match[2]), b = Number(match[3]);
-                        const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-                        if (luminance > 0.62) return true;
-                        if (luminance <= 0.62 && (r + g + b) > 0) return false;
-                    }
-                }
-                return false;
-            }
-
-            let $portTable = $('table').filter(function() {
-                let htmlText = $(this).text();
-                return htmlText.includes('FTP') && htmlText.includes('SSH');
-            }).first();
-
-            if (!$portTable.length) {
-                $portTable = $('table').filter(function() {
-                    return $(this).find('.fa-network-wired, .fa-server, .fa-desktop').length > 0;
-                }).first();
-            }
-            let $portCard = $portTable.closest('.card, .box');
-
-            let htmlLang = $('html').attr('lang') || '';
-            let isGerman = htmlLang.toLowerCase().startsWith('de');
-            let txtLoading = isGerman ? 'Lade Live-Daten...' : 'Loading live data...';
-
-            let $abuseBox = $(`
-                <div class="card mt-5 mb-5" id="abuseipdb-status-card" style="margin-top: 1.5rem !important; margin-bottom: 1.5rem !important;">
-                    <header class="card-header">
-                        <span class="card-header-icon">
-                            <i class="fas fa-shield-alt" style="color: #3273dc;"></i>
-                        </span>
-                        <p class="card-header-title">AbuseIPDB & Kernel-Firewall (IPSet)</p>
-                    </header>
-                    <div class="card-content">
-                        <div id="abuseipdb-status-content" class="columns is-multiline is-mobile">
-                            <div class="column is-12 has-text-grey">${txtLoading}</div>
-                        </div>
-                    </div>
-                </div>
-            `);
-
-            if ($portCard.length) {
-                $portCard.before($abuseBox);
-            } else {
-                let $fallbackCard = $('.app-content .card, #content .card').last();
-                if ($fallbackCard.length) {
-                    $fallbackCard.after($abuseBox);
-                }
-            }
-
-            let txt = isGerman ? {
-                ips: "Gesperrte IPs",
-                total: "Geblockter Datenverkehr Gesamt",
-                daily: "Geblockter Datenverkehr Heute",
-                packets: "Abgefangene / Blockierte Pakete",
-                update: "Letztes Update",
-                parseErr: "Status-Datei konnte nicht geladen werden."
-            } : {
-                ips: "Blocked IPs",
-                total: "Blocked Traffic Total",
-                daily: "Blocked Traffic Today",
-                packets: "Intercepted / Blocked Packets",
-                update: "Last Update",
-                parseErr: "Could not load status file."
-            };
-
-            function updateAbuseStatus() {
-                $.get('f2b_status.txt?_=' + Date.now(), function(rawText) {
-                    let parts = rawText.split('|');
-
-                    let ips = '0';
-                    let total = '0 Bytes';
-                    let daily = '0 Bytes';
-                    let packets = '0';
-                    let upd = '-';
-
-                    try {
-                        if (parts.length >= 4) {
-                            ips = parts[0].replace(/[^0-9]/g, '');
-                            total = parts[1].replace('Gesamt:', '').trim();
-
-                            let dailyPart = parts[2];
-                            if (dailyPart && dailyPart.includes(':')) {
-                                daily = dailyPart.split(':')[1].replace('(Pakete', '').trim();
-                            }
-
-                            let packetMatch = rawText.match(/Pakete:\s*([0-9]+)/);
-                            if (packetMatch) {
-                                packets = packetMatch[1];
-                            }
-
-                            let updMatch = rawText.match(/Upd:\s*(.*)/);
-                            if (updMatch) {
-                                upd = updMatch[1].trim();
-                            }
-                        } else {
-                            ips = rawText;
-                        }
-                    } catch (e) {
-                        console.error("Fehler beim Parsen des Status:", e);
-                    }
-
-                    const light = isLightThemeActive();
-                    const cBlue   = light ? '#1d4ed8' : '#3273dc';
-                    const cGreen  = light ? '#15803d' : '#48c774';
-                    const cYellow = light ? '#b45309' : '#ffdd57';
-                    const cRed    = light ? '#dc2626' : '#ff3860';
-                    const bgAlpha = light ? '0.08' : '0.05';
-
-                    let html = `
-                        <div class="column is-12-mobile is-4-tablet">
-                            <div class="p-5" style="background: rgba(50, 115, 220, ${bgAlpha}); border-radius: 6px; border-left: 4px solid ${cBlue};">
-                                <div class="is-size-7 has-text-grey text-uppercase"><i class="fas fa-ban mr-1"></i> ${txt.ips}</div>
-                                <div class="is-size-4 has-text-weight-bold mt-2" style="color: ${cBlue}; padding-left: 15px !important;">${ips}</div>
-                            </div>
-                        </div>
-                        <div class="column is-12-mobile is-4-tablet">
-                            <div class="p-5" style="background: rgba(72, 199, 116, ${bgAlpha}); border-radius: 6px; border-left: 4px solid ${cGreen};">
-                                <div class="is-size-7 has-text-grey text-uppercase"><i class="fas fa-database mr-1"></i> ${txt.total}</div>
-                                <div class="is-size-4 has-text-weight-bold mt-2" style="color: ${cGreen}; padding-left: 15px !important;">${total}</div>
-                            </div>
-                        </div>
-                        <div class="column is-12-mobile is-4-tablet">
-                            <div class="p-5" style="background: rgba(217, 119, 6, ${bgAlpha}); border-radius: 6px; border-left: 4px solid ${cYellow};">
-                                <div class="is-size-7 has-text-grey text-uppercase"><i class="fas fa-chart-line mr-1"></i> ${txt.daily}</div>
-                                <div class="is-size-4 has-text-weight-bold mt-2" style="color: ${cYellow}; padding-left: 15px !important;">${daily}</div>
-                            </div>
-                        </div>
-                        <div class="column is-12">
-                            <div class="p-5" style="background: rgba(255, 56, 96, ${bgAlpha}); border-radius: 6px; border-left: 4px solid ${cRed};">
-                                <div class="is-size-7 has-text-grey text-uppercase"><i class="fas fa-box mr-1"></i> ${txt.packets}</div>
-                                <div class="is-size-4 has-text-weight-bold mt-2" style="color: ${cRed}; padding-left: 15px !important;">${packets}</div>
-                            </div>
-                        </div>
-                        <div class="column is-12 has-text-right pt-0 pb-0">
-                            <span class="is-size-7 has-text-grey"><i class="far fa-clock mr-1"></i> ${txt.update}: ${upd}</span>
-                        </div>
-                    `;
-
-                    $('#abuseipdb-status-content').html(html);
-                }).fail(function() {
-                    $('#abuseipdb-status-content').html(`<div class="column is-12 has-text-danger">${txt.parseErr}</div>`);
-                });
-            }
-
-            updateAbuseStatus();
-            setInterval(updateAbuseStatus, 60000);
-        });
-    })();
-}
-```
-
-</details>
-
----
-
-### 4. Set Up Boot Service (`loadlist-boot.service`)
+## 3. Set Up Boot Service (`loadlist-boot.service`)
 
 Since `/root/banip/loadlist.sh` creates and manages the kernel IPSet `f2b-iplistblock` (`hash:net`, `maxelem 1000000`, `timeout 604800` = 7 days) as well as the `iptables` rules directly, no Fail2Ban filter or jail is required. To ensure the blocklist is loaded automatically after a server reboot, create a `systemd` oneshot service.
 
@@ -314,7 +147,9 @@ systemctl status loadlist-boot.service --no-pager
 > ipset list f2b-iplistblock | head -n 10
 > ```
 
-## 5. Set Up Daily Cron Job in KeyHelp
+---
+
+## 4. Set Up Daily Cron Job in KeyHelp
 
 1. Log in to KeyHelp as an administrator, go to **Configuration → Scheduled Tasks**, and click **Add Task**.
 2. Fill in the fields as follows and click **Save**:
@@ -327,7 +162,7 @@ systemctl status loadlist-boot.service --no-pager
 
 ---
 
-## 6. Run Initial Test & Start
+## 5. Run Initial Test & Start
 
 Either trigger the newly created scheduled task in KeyHelp by clicking the **blue play icon** on the right, or run it directly in your terminal:
 
@@ -335,7 +170,7 @@ Either trigger the newly created scheduled task in KeyHelp by clicking the **blu
 bash /root/banip/loadlist.sh
 ```
 
-Everything will now run automatically. Once the blocklists have been fetched and imported, the blocked IPs, packet counts, and traffic stats will appear on your KeyHelp dashboard. Enjoy!
+Everything will now run automatically. Once the blocklists have been fetched and imported, the blocked IPs, packet counts, traffic stats, and feed management overlay will be available on your KeyHelp dashboard. Enjoy!
 
 ## Changelog
 <details>
@@ -344,7 +179,14 @@ Everything will now run automatically. Once the blocklists have been fetched and
 #### v1.3.0 (2026-11-21)
 - **Removed Fail2Ban Requirement**: Replaced the Fail2Ban filter and jail setup (`[iplistblock]`) with direct kernel IPSet management via `loadlist.sh` (`hash:net`, `maxelem 1000000`, `timeout 604800` for automatic 7-day expiration).
 - **Added Boot Service (`loadlist-boot.service`)**: Added documentation and setup instructions for the `systemd` oneshot service to automatically load the IP blocklist into the kernel on server reboot.
+
 #### v1.3.0 (2026-11-22)
 - **Light & Dark Mode Support**: Added automatic theme detection based on background luminance so the dashboard widget renders with clear contrast in both Light and Dark mode.
 - **Updated Traffic Labels**: Clarified traffic labels to explicitly reflect blocked traffic (`Blocked Traffic Total` / `Blocked Traffic Today`).
+
+#### v1.4.0 (2026-12-01)
+- **Feed Management Overlay (`firewall_feeds.php` & `dashboard_abuseip.js`)**: Added a modal overlay to view, enable/disable, add custom feed URLs, and trigger `loadlist.sh` via `.trigger_loadlist` and `f2b-status.service` (`ExecStartPost`).
+- **Whitelist Management & Kernel Cleanup**: Added a Whitelist tab in the overlay to protect IPv4 addresses and CIDR ranges with optional notes, skip them during import in `loadlist.sh`, and remove matching entries from the active kernel IPSet.
+- **Import Statistics Box**: Added `loadlist_last_run.json` output in `loadlist.sh` and a top-right import stats panel in the overlay showing valid entries, removed duplicates, whitelisted entries skipped, newly added/skipped entries, and total kernel entries.
+- **Header Button, Release Update Footer, Light Mode & Ownership**: Moved the management button into the card header, added a bottom-left version/release update status bar, improved Light/Dark theme detection for the overlay, and ensured `keyhelp:keyhelp` ownership on generated status and feed files.
 </details>
