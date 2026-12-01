@@ -64,45 +64,71 @@ function checkSameOrigin(): bool {
     return strcasecmp($fullSourceHost, $host) === 0;
 }
 
-function httpGetText(string $url, int $timeout = 10): ?string {
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        if ($ch !== false) {
-            curl_setopt_array($ch, [
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_FOLLOWLOCATION => true,
-                CURLOPT_MAXREDIRS => 3,
-                CURLOPT_TIMEOUT => $timeout,
-                CURLOPT_CONNECTTIMEOUT => 5,
-                CURLOPT_USERAGENT => 'KeyHelp-IPSet-Firewall/' . PLUGIN_CURRENT_VERSION,
-                CURLOPT_HTTPHEADER => ['Accept: application/vnd.github+json, text/plain, */*'],
-                CURLOPT_SSL_VERIFYPEER => true,
-                CURLOPT_SSL_VERIFYHOST => 2
-            ]);
-            $res = curl_exec($ch);
-            $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            curl_close($ch);
-            if (is_string($res) && $code >= 200 && $code < 400 && $res !== '') {
-                return $res;
-            }
+function validateSafeExternalUrl(string $url): ?string {
+    $trimmed = trim($url);
+    if ($trimmed === '' || filter_var($trimmed, FILTER_VALIDATE_URL) === false) {
+        return null;
+    }
+    $parts = parse_url($trimmed);
+    if (!is_array($parts)) {
+        return null;
+    }
+    $scheme = strtolower((string)($parts['scheme'] ?? ''));
+    if ($scheme !== 'http' && $scheme !== 'https') {
+        return null;
+    }
+    $host = (string)($parts['host'] ?? '');
+    if ($host === '' || strcasecmp($host, 'localhost') === 0) {
+        return null;
+    }
+
+    $ips = filter_var($host, FILTER_VALIDATE_IP) ? [$host] : (@gethostbynamel($host) ?: []);
+    if (empty($ips)) {
+        return null;
+    }
+    foreach ($ips as $ip) {
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return null;
         }
     }
 
-    $ctx = stream_context_create([
-        'http' => [
-            'method' => 'GET',
-            'timeout' => $timeout,
-            'follow_location' => 1,
-            'max_redirects' => 3,
-            'header' => "User-Agent: KeyHelp-IPSet-Firewall/" . PLUGIN_CURRENT_VERSION . "\r\nAccept: application/vnd.github+json, text/plain, */*\r\n"
-        ],
-        'ssl' => [
-            'verify_peer' => true,
-            'verify_peer_name' => true
-        ]
+    return $trimmed;
+}
+
+function httpGetText(string $url, int $timeout = 10): ?string {
+    $safeUrl = validateSafeExternalUrl($url);
+    if ($safeUrl === null || !function_exists('curl_init')) {
+        return null;
+    }
+
+    $ch = curl_init();
+    if ($ch === false) {
+        return null;
+    }
+
+    $allowedProtos = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+    curl_setopt_array($ch, [
+        CURLOPT_URL => $safeUrl,
+        CURLOPT_PROTOCOLS => $allowedProtos,
+        CURLOPT_REDIR_PROTOCOLS => $allowedProtos,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_MAXREDIRS => 3,
+        CURLOPT_TIMEOUT => $timeout,
+        CURLOPT_CONNECTTIMEOUT => 5,
+        CURLOPT_USERAGENT => 'KeyHelp-IPSet-Firewall/' . PLUGIN_CURRENT_VERSION,
+        CURLOPT_HTTPHEADER => ['Accept: application/vnd.github+json, text/plain, */*'],
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2
     ]);
-    $body = @file_get_contents($url, false, $ctx);
-    return (is_string($body) && $body !== '') ? $body : null;
+    $res = curl_exec($ch);
+    $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if (is_string($res) && $code >= 200 && $code < 400 && $res !== '') {
+        return $res;
+    }
+    return null;
 }
 
 function checkPluginUpdate(): array {
@@ -146,7 +172,7 @@ function checkPluginUpdate(): array {
         'checked_at' => $now,
         'data' => $result
     ], JSON_UNESCAPED_SLASHES) . "\n", LOCK_EX);
-    @chmod(UPDATE_CACHE_FILE, 0644);
+    @chmod(UPDATE_CACHE_FILE, 0640);
 
     return $result;
 }
@@ -265,7 +291,7 @@ function saveConfigFile(array $feeds, array $whitelist): bool {
     }
     $ok = @file_put_contents(FEEDS_FILE, $jsonOut . "\n", LOCK_EX) !== false;
     if ($ok) {
-        @chmod(FEEDS_FILE, 0644);
+        @chmod(FEEDS_FILE, 0640);
     }
     return $ok;
 }
@@ -442,7 +468,7 @@ if (($payload['action'] ?? '') === 'trigger_loadlist') {
         ]);
         exit;
     }
-    @chmod(TRIGGER_FILE, 0664);
+    @chmod(TRIGGER_FILE, 0640);
     echo json_encode([
         'ok' => true,
         'csrf_token' => $csrfToken,
@@ -462,6 +488,7 @@ if (is_file(RATE_LIMIT_FILE)) {
     }
 }
 @file_put_contents(RATE_LIMIT_FILE, (string)$now);
+@chmod(RATE_LIMIT_FILE, 0640);
 
 $existingConfig = loadFullConfig(false);
 $existingByUrl = [];
@@ -506,10 +533,11 @@ foreach ($incomingFeeds as $idx => $entry) {
     if (!is_array($entry)) {
         continue;
     }
-    $url = trim((string)($entry['url'] ?? ''));
-    if ($url === '' || !preg_match('/^https?:\/\/.+/i', $url) || !filter_var($url, FILTER_VALIDATE_URL)) {
+    $rawUrl = trim((string)($entry['url'] ?? ''));
+    $url = validateSafeExternalUrl($rawUrl);
+    if ($url === null) {
         http_response_code(400);
-        echo json_encode(['ok' => false, 'error' => 'Ungültige URL: ' . $url]);
+        echo json_encode(['ok' => false, 'error' => 'Ungültige oder blockierte URL: ' . $rawUrl]);
         exit;
     }
     if (isset($seenUrls[$url])) {

@@ -179,7 +179,7 @@ try:
     with open(stats_path, "w", encoding="utf-8") as sf:
         json.dump(last_run_stats, sf, indent=2, ensure_ascii=False)
         sf.write("\n")
-    os.chmod(stats_path, 0o644)
+    os.chmod(stats_path, 0o640)
     try:
         import pwd, grp
         uid = pwd.getpwnam("keyhelp").pw_uid
@@ -196,7 +196,7 @@ try:
     with open(feeds_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
-    os.chmod(feeds_path, 0o644)
+    os.chmod(feeds_path, 0o640)
     try:
         import pwd, grp
         uid = pwd.getpwnam("keyhelp").pw_uid
@@ -210,28 +210,28 @@ PYEOF
 
 # 2. IPSet im Kernel befüllen & Whitelist-Einträge entfernen
 if /usr/sbin/ipset list "$SET_NAME" >/dev/null 2>&1; then
-    if [ -s "$WHITELIST_DEL_FILE" ]; then
+    if [[ -s "$WHITELIST_DEL_FILE" ]]; then
         while IFS= read -r wl_entry; do
-            [ -n "$wl_entry" ] && /usr/sbin/ipset del "$SET_NAME" "$wl_entry" 2>/dev/null || true
+            [[ -n "$wl_entry" ]] && /usr/sbin/ipset del "$SET_NAME" "$wl_entry" 2>/dev/null || true
         done < "$WHITELIST_DEL_FILE"
     fi
 
     COUNT_BEFORE=$(/usr/sbin/ipset list "$SET_NAME" 2>/dev/null | grep "Number of entries:" | awk '{print $4}')
-    [ -z "$COUNT_BEFORE" ] && COUNT_BEFORE=0
+    [[ -z "$COUNT_BEFORE" ]] && COUNT_BEFORE=0
 
     TOTAL_IN_FILE=$(/usr/bin/wc -l < "$CLEAN_FILE")
 
-    if [ "$TOTAL_IN_FILE" -gt 0 ]; then
+    if [[ "$TOTAL_IN_FILE" -gt 0 ]]; then
         /usr/bin/sed -i "s/^/add $SET_NAME /" "$CLEAN_FILE"
         /usr/sbin/ipset restore -! < "$CLEAN_FILE"
     fi
 
     COUNT_AFTER=$(/usr/sbin/ipset list "$SET_NAME" 2>/dev/null | grep "Number of entries:" | awk '{print $4}')
-    [ -z "$COUNT_AFTER" ] && COUNT_AFTER=0
+    [[ -z "$COUNT_AFTER" ]] && COUNT_AFTER=0
 
     ADDED_NOW=$((COUNT_AFTER - COUNT_BEFORE))
 
-    if [ "$ADDED_NOW" -lt 0 ]; then
+    if [[ "$ADDED_NOW" -lt 0 ]]; then
         REMOVED_COUNT=$(( -ADDED_NOW ))
         ADDED_NOW=0
     else
@@ -239,7 +239,7 @@ if /usr/sbin/ipset list "$SET_NAME" >/dev/null 2>&1; then
     fi
 
     SKIPPED=$((TOTAL_IN_FILE - ADDED_NOW))
-    [ "$SKIPPED" -lt 0 ] && SKIPPED=0
+    [[ "$SKIPPED" -lt 0 ]] && SKIPPED=0
 
     if ! /usr/sbin/iptables -C INPUT -m set --match-set "$SET_NAME" src -j DROP 2>/dev/null; then
         /usr/sbin/iptables -I INPUT -m set --match-set "$SET_NAME" src -j DROP
@@ -253,7 +253,7 @@ if /usr/sbin/ipset list "$SET_NAME" >/dev/null 2>&1; then
     echo "   -> Total im Kernel: $COUNT_AFTER"
 
     STATS_JSON="/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/loadlist_last_run.json"
-    if [ -f "$STATS_JSON" ]; then
+    if [[ -f "$STATS_JSON" ]]; then
         /usr/bin/python3 - "$STATS_JSON" "$ADDED_NOW" "$SKIPPED" "$COUNT_AFTER" << 'PYSTATS'
 import json, sys
 
@@ -268,6 +268,8 @@ with open(path, "w", encoding="utf-8") as f:
     f.write("\n")
 PYSTATS
     fi
+
+    /usr/bin/chown -R keyhelp:keyhelp /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds 2>/dev/null || true
 else
     echo "$(date "+%Y-%m-%d %H:%M:%S") - FEHLER: IPSet '$SET_NAME' existiert nicht."
 fi
