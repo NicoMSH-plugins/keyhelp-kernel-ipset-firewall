@@ -4,6 +4,11 @@ Fast kernel-level IP and CIDR blocking via IPSet for KeyHelp servers, including 
 
 <img width="821" height="253" alt="Screenshot 2026-12-01 011529" src="https://github.com/user-attachments/assets/65e34dc3-52d0-4d5d-aac7-3e78b392014f" />
 
+
+> [!NOTE]
+> If you installed the script before version 1.0.4, you can delete the old `/home/keyhelp/www/keyhelp/dashboard-layout/dashboard_abuseip.js` file (`rm -f /home/keyhelp/www/keyhelp/dashboard-layout/dashboard_abuseip.js`).
+
+
 ---
 > [!IMPORTANT]
 > **Important Notes from the Scripts**
@@ -15,6 +20,36 @@ Fast kernel-level IP and CIDR blocking via IPSet for KeyHelp servers, including 
 > * **Kernel IPSet & 7-Day Timeout:** `loadlist.sh` creates and updates `f2b-iplistblock` (`hash:net`) with `maxelem 1000000` and `timeout 604800` (7 days) directly in the kernel without requiring Fail2Ban. If an `f2b-iplistblock` set without a timeout already exists, run `ipset destroy f2b-iplistblock` once beforehand.
 > * **Firewall & DHCP:** `loadlist.sh` automatically ensures the `INPUT` `DROP` rule for `f2b-iplistblock` is present and allows DHCP traffic (UDP `67`/`68`) so lease renewals are never blocked.
 > * **Persistent Stats & Ownership:** `live_status.sh` stores cumulative and daily counters in `/root/banip/` and copies `f2b_status.txt` to `/home/keyhelp/www/keyhelp/f2b_status.txt` with `0644` and `keyhelp:keyhelp` ownership. `loadlist.sh` also sets `keyhelp:keyhelp` ownership on `/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds` and its JSON files.
+
+
+## File Structure
+
+```text
+/root/banip/
+├── loadlist.sh                        # Fetches blocklists, applies whitelist & updates kernel IPSet
+├── live_status.sh                     # Tracks blocked IPs, packets & persistent byte counters
+├── f2b_status.txt                     # Generated status line (mirrored to KeyHelp webroot)
+├── .daily_bytes_start                 # Auto-generated daily traffic baseline cache
+└── .persistent_total                  # Auto-generated cumulative counter offset across reboots
+
+/home/keyhelp/www/keyhelp/
+├── f2b_status.txt                     # Public status file read by the dashboard widget
+└── dashboard-layout/
+    └── firewall-feeds/
+        ├── firewall_feeds.php         # Session, same-origin & CSRF-protected feed/whitelist API
+        ├── dashboard_abuseip.js       # Dashboard widget, theme detection & management overlay
+        ├── firewall_feeds.json        # Auto-generated feed & whitelist configuration
+        ├── loadlist_last_run.json     # Auto-generated import & deduplication statistics
+        ├── .trigger_loadlist          # Runtime trigger file watched by f2b-status.service
+        ├── .firewall_feeds_ratelimit  # Auto-generated POST rate-limit timestamp
+        └── .github_update_cache.json  # Auto-generated 15-minute GitHub release check cache
+
+/etc/systemd/system/
+├── f2b-status.service                 # Oneshot service updating stats & executing loadlist trigger
+├── f2b-status.timer                   # Timer running f2b-status.service every 1 minute
+└── loadlist-boot.service              # Oneshot boot service loading the IPSet on server startup
+```
+
 
 ## 1. Create Directories, Download Files & Enable Dashboard Widget
 
@@ -29,7 +64,10 @@ chmod +x /root/banip/live_status.sh /root/banip/loadlist.sh
 
 wget -O /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/firewall_feeds.php https://github.com/NicoMSH-plugins/keyhelp-kernel-ipset-firewall/releases/download/1.4.0/firewall_feeds.php
 wget -O /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/dashboard_abuseip.js https://github.com/NicoMSH-plugins/keyhelp-kernel-ipset-firewall/releases/download/1.4.0/dashboard_abuseip.js
+
+chown -R keyhelp:keyhelp /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds
 ```
+
 
 2. Log in to KeyHelp as an administrator, navigate to **Configuration → White Label**, click the **pencil icon** next to **All Languages**, and add `dashboard-layout/firewall-feeds/dashboard_abuseip.js` to **Additional JavaScript**:
 
@@ -43,10 +81,10 @@ if ('admin_dashboard' === getUrlQueryParameterValue('page')) {
 }
 ```
 
-The dashboard widget includes a **Manage Lists** button (`Listen verwalten`) that opens a theme-aware overlay (supporting both Light and Dark mode) with:
-* Feed toggles, custom feed URLs, entry counts, and timestamps.
-* A top-right **Last Loadlist Import** summary box showing valid entries, removed duplicates, newly added entries, skipped existing entries, and total kernel entries.
-* **Save** and **Run Loadlist** actions (writing `run` to `.trigger_loadlist` for `f2b-status.service` to pick up on the next timer run).
+The dashboard card places the **Manage Lists** button in the top-right header, shows version and release update status in the bottom-left footer, and opens a theme-aware overlay (supporting both Light and Dark mode) with:
+* **Blocklists & Whitelist tabs:** Toggle or add custom feed URLs, and manage protected IPv4 addresses or CIDR ranges with optional notes.
+* A top-right **Last Loadlist Import** summary box showing valid entries, removed duplicates, whitelisted entries skipped, newly added/skipped existing entries, and total kernel entries.
+* **Save** and **Run Loadlist** actions (creating `.trigger_loadlist` automatically on click for `f2b-status.service` to pick up on the next timer run).
 
 ---
 

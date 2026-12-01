@@ -85,3 +85,4 @@ echo "IPs: $IP_COUNT | Gesamt: $READABLE_TOTAL | Heute (ab 0 Uhr): $READABLE_DAI
 # Direkt ins KeyHelp-Hauptverzeichnis kopieren
 cp /root/banip/f2b_status.txt /home/keyhelp/www/keyhelp/f2b_status.txt
 chmod 644 /home/keyhelp/www/keyhelp/f2b_status.txt
+chown keyhelp:keyhelp /home/keyhelp/www/keyhelp/f2b_status.txt
