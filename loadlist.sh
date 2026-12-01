@@ -4,6 +4,7 @@ FEEDS_JSON="/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/firewall_f
 TMP_FEED="/root/banip/tmp_feed_download.txt"
 CLEAN_FILE="/root/banip/clean_combined.txt"
 WHITELIST_DEL_FILE="/root/banip/whitelist_del.txt"
+FEED_DEL_FILE="/root/banip/feed_removed_del.txt"
 SET_NAME="f2b-iplistblock"
 
 # WICHTIG: timeout 604800 aktiviert die automatische Löschung nach genau 7 Tagen (604800 Sekunden)
@@ -13,6 +14,7 @@ echo "$(date "+%Y-%m-%d %H:%M:%S") - Starte Import der Blocklisten (Einzel-IPs &
 
 > "$CLEAN_FILE"
 > "$WHITELIST_DEL_FILE"
+> "$FEED_DEL_FILE"
 
 # --- WICHTIG: Lokale DHCP-Broadcasts des Hosters erlauben ---
 if ! /usr/sbin/iptables -C INPUT -p udp --sport 67 --dport 68 -j ACCEPT 2>/dev/null; then
@@ -34,6 +36,8 @@ import datetime, ipaddress, json, os, re, urllib.request
 feeds_path = "/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/firewall_feeds.json"
 clean_path = "/root/banip/clean_combined.txt"
 wl_del_path = "/root/banip/whitelist_del.txt"
+feed_del_path = "/root/banip/feed_removed_del.txt"
+state_path = "/root/banip/feed_entries_state.json"
 
 default_data = {
     "feeds": [
@@ -77,6 +81,16 @@ else:
 if not isinstance(data.get("whitelist"), list):
     data["whitelist"] = []
 
+prev_state = {}
+if os.path.isfile(state_path):
+    try:
+        with open(state_path, "r", encoding="utf-8") as sf:
+            loaded_state = json.load(sf)
+        if isinstance(loaded_state, dict):
+            prev_state = loaded_state
+    except Exception:
+        prev_state = {}
+
 ip_cidr_re = re.compile(r"^([0-9]{1,3}\.){3}[0-9]{1,3}(/([0-9]|[1-2][0-9]|3[0-2]))?$")
 private_re = re.compile(r"^(127\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)")
 
@@ -111,6 +125,7 @@ with open(wl_del_path, "w", encoding="utf-8") as wf:
 
 seen_entries = set()
 unique_entries = []
+active_feed_tokens = {}
 raw_valid_count = 0
 duplicate_count = 0
 whitelisted_skipped = 0
@@ -133,6 +148,7 @@ for feed in data["feeds"]:
             raw_text = resp.read().decode("utf-8", errors="ignore")
 
         count = 0
+        this_feed_set = set()
         for line in raw_text.splitlines():
             line = line.strip()
             if not line or line.startswith("#") or line.startswith(";"):
@@ -144,19 +160,50 @@ for feed in data["feeds"]:
                     continue
                 count += 1
                 raw_valid_count += 1
+                this_feed_set.add(token)
                 if token not in seen_entries:
                     seen_entries.add(token)
                     unique_entries.append(token)
                 else:
                     duplicate_count += 1
 
+        active_feed_tokens[url] = sorted(this_feed_set)
         feed["entries"] = count
         feed["updated"] = now_str
         feed["status"] = "ok"
         print(f"   -> Feed geladen: {name} ({count} Einträge)")
     except Exception as exc:
+        # Bei Download-Fehler alten Stand behalten, falls vorhanden
+        if isinstance(prev_state.get(url), list) and prev_state[url]:
+            active_feed_tokens[url] = prev_state[url]
+            for token in prev_state[url]:
+                if token not in seen_entries:
+                    seen_entries.add(token)
+                    unique_entries.append(token)
         feed["status"] = f"error: {exc}"
         print(f"   -> FEHLER bei Feed {name}: {exc}")
+
+# Einträge ermitteln, die früher in deaktivierten/entfernten Feeds waren, jetzt aber nirgends mehr aktiv sind
+stale_candidates = set()
+for old_url, old_tokens in prev_state.items():
+    if old_url not in active_feed_tokens and isinstance(old_tokens, list):
+        stale_candidates.update(old_tokens)
+
+stale_to_remove = sorted(t for t in stale_candidates if t not in seen_entries and not is_whitelisted(t))
+
+with open(feed_del_path, "w", encoding="utf-8") as ff:
+    for item in stale_to_remove:
+        ff.write(item + "\n")
+
+if stale_to_remove:
+    print(f"   -> Entferne {len(stale_to_remove)} Einträge aus entfernten/deaktivierten Feeds...")
+
+try:
+    with open(state_path, "w", encoding="utf-8") as sf:
+        json.dump(active_feed_tokens, sf, ensure_ascii=False)
+    os.chmod(state_path, 0o600)
+except Exception as exc:
+    print(f"   -> Hinweis: Konnte {state_path} nicht schreiben: {exc}")
 
 with open(clean_path, "w", encoding="utf-8") as out:
     for entry in unique_entries:
@@ -208,8 +255,14 @@ except Exception as exc:
     print(f"   -> Hinweis: Konnte {feeds_path} nicht aktualisieren: {exc}")
 PYEOF
 
-# 2. IPSet im Kernel befüllen & Whitelist-Einträge entfernen
+# 2. IPSet im Kernel befüllen & Whitelist-/entfernte Feed-Einträge löschen
 if /usr/sbin/ipset list "$SET_NAME" >/dev/null 2>&1; then
+    if [[ -s "$FEED_DEL_FILE" ]]; then
+        while IFS= read -r rem_entry; do
+            [[ -n "$rem_entry" ]] && /usr/sbin/ipset del "$SET_NAME" "$rem_entry" 2>/dev/null || true
+        done < "$FEED_DEL_FILE"
+    fi
+
     if [[ -s "$WHITELIST_DEL_FILE" ]]; then
         while IFS= read -r wl_entry; do
             [[ -n "$wl_entry" ]] && /usr/sbin/ipset del "$SET_NAME" "$wl_entry" 2>/dev/null || true
@@ -249,7 +302,7 @@ if /usr/sbin/ipset list "$SET_NAME" >/dev/null 2>&1; then
     echo "   -> Einzigartige Einträge in Listen: $TOTAL_IN_FILE"
     echo "   -> Neu eingetragen: $ADDED_NOW"
     echo "   -> Übersprungen (bereits vorhanden): $SKIPPED"
-    echo "   -> Automatisch entfernt (abgelaufen): $REMOVED_COUNT"
+    echo "   -> Automatisch entfernt (abgelaufen/Feed entfernt): $REMOVED_COUNT"
     echo "   -> Total im Kernel: $COUNT_AFTER"
 
     STATS_JSON="/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/loadlist_last_run.json"
@@ -276,4 +329,4 @@ fi
 /usr/bin/chown -R keyhelp:keyhelp /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds 2>/dev/null || true
 
 # 3. Aufräumen
-/usr/bin/rm -f "$TMP_FEED" "$CLEAN_FILE" "$WHITELIST_DEL_FILE"
+/usr/bin/rm -f "$TMP_FEED" "$CLEAN_FILE" "$WHITELIST_DEL_FILE" "$FEED_DEL_FILE"
