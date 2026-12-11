@@ -86,3 +86,7 @@ echo "IPs: $IP_COUNT | Gesamt: $READABLE_TOTAL | Heute (ab 0 Uhr): $READABLE_DAI
 cp /root/banip/f2b_status.txt /home/keyhelp/www/keyhelp/f2b_status.txt
 chmod 644 /home/keyhelp/www/keyhelp/f2b_status.txt
 chown keyhelp:keyhelp /home/keyhelp/www/keyhelp/f2b_status.txt
+if [ -d "/home/keyhelp/www/keyhelp/public" ]; then
+    ln -sf /home/keyhelp/www/keyhelp/f2b_status.txt /home/keyhelp/www/keyhelp/public/f2b_status.txt
+    chown -h keyhelp:keyhelp /home/keyhelp/www/keyhelp/public/f2b_status.txt
+fi
