@@ -4,7 +4,6 @@ Fast kernel-level IP and CIDR blocking via IPSet for KeyHelp servers, including 
 
 <img width="821" height="253" alt="Screenshot 2026-12-01 011529" src="https://github.com/user-attachments/assets/65e34dc3-52d0-4d5d-aac7-3e78b392014f" />
 
-
 > [!NOTE]
 > If you installed the script before version 1.0.4, you can delete the old `/home/keyhelp/www/keyhelp/dashboard-layout/dashboard_abuseip.js` file (`rm -f /home/keyhelp/www/keyhelp/dashboard-layout/dashboard_abuseip.js`).
 
@@ -19,7 +18,7 @@ Fast kernel-level IP and CIDR blocking via IPSet for KeyHelp servers, including 
 > * **Dynamic Blocklists & Deduplication:** `loadlist.sh` reads active feeds from `/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/firewall_feeds.json` (with built-in defaults `abuseipdb-s100-3d.ipv4` and `firehol_level1.netset`), filters out loopback (`127.*`) and private (`172.16.0.0/12`) ranges, removes duplicates across feeds, and writes import statistics to `loadlist_last_run.json`.
 > * **Kernel IPSet & 7-Day Timeout:** `loadlist.sh` creates and updates `f2b-iplistblock` (`hash:net`) with `maxelem 1000000` and `timeout 604800` (7 days) directly in the kernel without requiring Fail2Ban. If an `f2b-iplistblock` set without a timeout already exists, run `ipset destroy f2b-iplistblock` once beforehand.
 > * **Firewall & DHCP:** `loadlist.sh` automatically ensures the `INPUT` `DROP` rule for `f2b-iplistblock` is present and allows DHCP traffic (UDP `67`/`68`) so lease renewals are never blocked.
-> * **Persistent Stats & Ownership:** `live_status.sh` stores cumulative and daily counters in `/root/banip/` and copies `f2b_status.txt` to `/home/keyhelp/www/keyhelp/f2b_status.txt` with `0644` and `keyhelp:keyhelp` ownership. `loadlist.sh` also sets `keyhelp:keyhelp` ownership on `/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds` and its JSON files.
+> * **Persistent Stats & Ownership:** `live_status.sh` stores cumulative and daily counters in `/root/banip/`, copies `f2b_status.txt` to `/home/keyhelp/www/keyhelp/f2b_status.txt` with `0644` and `keyhelp:keyhelp` ownership, and symlinks `/home/keyhelp/www/keyhelp/public/f2b_status.txt` when `/home/keyhelp/www/keyhelp/public` exists. `loadlist.sh` also sets `keyhelp:keyhelp` ownership on `/home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds` and its JSON files.
 
 
 ## File Structure
@@ -68,8 +67,25 @@ wget -O /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds/dashboard_abus
 chown -R keyhelp:keyhelp /home/keyhelp/www/keyhelp/dashboard-layout/firewall-feeds
 ```
 
+2. Starting with KeyHelp 26.3, the panel uses `/home/keyhelp/www/keyhelp/public/` as its document root. If `/home/keyhelp/www/keyhelp/public` exists and `/dashboard-layout` is not already mapped in Apache, configure an alias so `dashboard-layout/firewall-feeds/firewall_feeds.php` remains reachable:
 
-2. Log in to KeyHelp as an administrator, navigate to **Configuration → White Label**, click the **pencil icon** next to **All Languages**, and add `dashboard-layout/firewall-feeds/dashboard_abuseip.js` to **Additional JavaScript**:
+```bash
+if [ -d "/home/keyhelp/www/keyhelp/public" ] && [ -d "/etc/apache2/conf-available" ]; then
+    cat <<'EOF' > /etc/apache2/conf-available/keyhelp-dashboard-layout.conf
+Alias /dashboard-layout /home/keyhelp/www/keyhelp/dashboard-layout
+
+<Directory /home/keyhelp/www/keyhelp/dashboard-layout>
+    Options -Indexes +FollowSymLinks
+    AllowOverride All
+    Require all granted
+</Directory>
+EOF
+    a2enconf keyhelp-dashboard-layout
+    apache2ctl configtest && systemctl reload apache2
+fi
+```
+
+3. Log in to KeyHelp as an administrator, navigate to **Configuration → White Label**, click the **pencil icon** next to **All Languages**, and add `dashboard-layout/firewall-feeds/dashboard_abuseip.js` to **Additional JavaScript**:
 
 ```javascript
 if ('admin_dashboard' === getUrlQueryParameterValue('page')) {
@@ -82,9 +98,9 @@ if ('admin_dashboard' === getUrlQueryParameterValue('page')) {
 ```
 
 The dashboard card places the **Manage Lists** button in the top-right header, shows version and release update status in the bottom-left footer, and opens a theme-aware overlay (supporting both Light and Dark mode) with:
-* **Blocklists & Whitelist tabs:** Toggle or add custom feed URLs, and manage protected IPv4 addresses or CIDR ranges with optional notes.
-* A top-right **Last Loadlist Import** summary box showing valid entries, removed duplicates, whitelisted entries skipped, newly added/skipped existing entries, and total kernel entries.
-* **Save** and **Run Loadlist** actions (creating `.trigger_loadlist` automatically on click for `f2b-status.service` to pick up on the next timer run).
+- **Blocklists & Whitelist tabs:** Toggle or add custom feed URLs, and manage protected IPv4 addresses or CIDR ranges with optional notes.
+- A top-right **Last Loadlist Import** summary box showing valid entries, removed duplicates, whitelisted entries skipped, newly added/skipped existing entries, and total kernel entries.
+- **Save** and **Run Loadlist** actions (creating `.trigger_loadlist` automatically on click for `f2b-status.service` to pick up on the next timer run).
 
 ---
 
@@ -191,12 +207,12 @@ systemctl status loadlist-boot.service --no-pager
 
 1. Log in to KeyHelp as an administrator, go to **Configuration → Scheduled Tasks**, and click **Add Task**.
 2. Fill in the fields as follows and click **Save**:
-   * **Enabled:** Yes
-   * **Description:** `IP Blocklist`
-   * **Task Type:** Execute command
-   * **Command:** `/root/banip/loadlist.sh`
-   * **Schedule:** Daily (choose your preferred time)
-   * **Owner:** `-- System (root) --`
+  - **Enabled:** Yes
+  - **Description:** `IP Blocklist`
+  - **Task Type:** Execute command
+  - **Command:** `/root/banip/loadlist.sh`
+  - **Schedule:** Daily (choose your preferred time)
+  - **Owner:** `-- System (root) --`
 
 ---
 
